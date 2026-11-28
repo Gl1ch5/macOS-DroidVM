@@ -388,6 +388,8 @@ jobs:
              "artifacts/$TAG/disk/data-store.img" "artifacts/$TAG/disk/scratch-data.img" "artifacts/$TAG/disk/disk.json" "$stage/"
           scripts/ci-blob.sh pack "$image/image.tar.zst.enc" "$stage" boot.img manifest.json kernel.macho.trustcache \
             data-store.img scratch-data.img disk.json
+          tar --sparse -C "$stage" -cf - boot.img manifest.json kernel.macho.trustcache \
+            data-store.img scratch-data.img disk.json | zstd -T0 -6 -q -o "$image/macos-droidvm-sm8850-ready.tar.zst"
           cp "$image/image.tar.zst.enc.sha256" "$image/plain/"
           rm -rf "$stage"
           cat "$image/plain/sha256.txt"
@@ -395,18 +397,23 @@ jobs:
         env:
           RCLONE_CONF_B64: ${{ secrets.RCLONE_CONF_B64 }}
         run: |
-          if [ -z "$RCLONE_CONF_B64" ]; then
-            echo "::warning::RCLONE_CONF_B64 is not set; skipping Google Drive upload"
-            exit 0
-          fi
           curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null
           mkdir -p "$HOME/.config/rclone"
-          printf '%s' "$RCLONE_CONF_B64" | base64 -d > "$HOME/.config/rclone/rclone.conf"
+          if [ -n "$RCLONE_CONF_B64" ]; then
+            printf '%s' "$RCLONE_CONF_B64" | base64 -d > "$HOME/.config/rclone/rclone.conf"
+          elif [ -f "ws/.github/rclone.conf.enc" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass "env:ARTIFACT_KEY" -in "ws/.github/rclone.conf.enc" -out "$HOME/.config/rclone/rclone.conf"
+          else
+            echo "::warning::No rclone config found; skipping Google Drive upload"
+            exit 0
+          fi
           chmod 600 "$HOME/.config/rclone/rclone.conf"
           dest="gdrive:DroidVM-macOS-Build/run-${{ github.run_number }}"
           rclone copy "$RUNNER_TEMP/image/plain" "$dest/plain" --progress
           rclone copy "$RUNNER_TEMP/image" "$dest" --include "image.tar.zst.enc.*" --transfers 2 --progress
-          rm -f "$HOME/.config/rclone/rclone.conf"
+          rclone copy "$RUNNER_TEMP/image/macos-droidvm-sm8850-ready.tar.zst" "gdrive:DroidVM-macOS-Ready/" --progress
+          rclone copy "$RUNNER_TEMP/image/plain" "gdrive:DroidVM-macOS-Ready/meta" --progress
+          rm -f "$HOME/.config/rclone/rclone.conf" "$RUNNER_TEMP/image/macos-droidvm-sm8850-ready.tar.zst"
       # the encrypted parts in one artifact: zip storing them as they are (compression-level 0), one upload instead of one per part
       - uses: actions/upload-artifact@v7
         continue-on-error: true
