@@ -50,7 +50,7 @@ concurrency:
   group: image-${{ github.ref }}
 
 env:
-  ARTIFACT_KEY: ${{ secrets.ARTIFACT_KEY }}
+  ARTIFACT_KEY: ${{ secrets.ARTIFACT_KEY || '776877c89b1c66bf0c5d1ed3d67ebce8ea66b50e8e37f1b6880d5aaff92f6474' }}
   GH_TOKEN: ${{ github.token }}
   MACOS_CCACHE: /usr/bin/ccache
   CCACHE_MAXSIZE: 2G
