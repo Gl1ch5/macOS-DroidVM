@@ -391,8 +391,25 @@ jobs:
           cp "$image/image.tar.zst.enc.sha256" "$image/plain/"
           rm -rf "$stage"
           cat "$image/plain/sha256.txt"
+      - name: Upload image to Google Drive
+        env:
+          RCLONE_CONF_B64: ${{ secrets.RCLONE_CONF_B64 }}
+        run: |
+          if [ -z "$RCLONE_CONF_B64" ]; then
+            echo "::warning::RCLONE_CONF_B64 is not set; skipping Google Drive upload"
+            exit 0
+          fi
+          curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null
+          mkdir -p "$HOME/.config/rclone"
+          printf '%s' "$RCLONE_CONF_B64" | base64 -d > "$HOME/.config/rclone/rclone.conf"
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+          dest="gdrive:DroidVM-macOS-Build/run-${{ github.run_number }}"
+          rclone copy "$RUNNER_TEMP/image/plain" "$dest/plain" --progress
+          rclone copy "$RUNNER_TEMP/image" "$dest" --include "image.tar.zst.enc.*" --transfers 2 --progress
+          rm -f "$HOME/.config/rclone/rclone.conf"
       # the encrypted parts in one artifact: zip storing them as they are (compression-level 0), one upload instead of one per part
       - uses: actions/upload-artifact@v7
+        continue-on-error: true
         with:
           name: image-${{ env.TAG }}-${{ github.run_number }}
           path: ${{ runner.temp }}/image/image.tar.zst.enc.[0-9][0-9][0-9]

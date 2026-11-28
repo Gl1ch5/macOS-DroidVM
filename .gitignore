@@ -9,3 +9,7 @@ __pycache__/
 /research/runs/
 research/
 tools/
+.build-key
+rclone.conf
+*.enc
+*.enc.*
