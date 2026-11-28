@@ -408,11 +408,21 @@ jobs:
             exit 0
           fi
           chmod 600 "$HOME/.config/rclone/rclone.conf"
+          rclone_flags=(
+            --drive-chunk-size 128M
+            --transfers 1
+            --tpslimit 2
+            --tpslimit-burst 2
+            --retries 10
+            --low-level-retries 15
+            --stats 30s
+            --stats-one-line
+          )
+          rclone copy "$RUNNER_TEMP/image/macos-droidvm-sm8850-ready.tar.zst" "gdrive:DroidVM-macOS-Ready/" "${rclone_flags[@]}"
+          rclone copy "$RUNNER_TEMP/image/plain" "gdrive:DroidVM-macOS-Ready/meta" "${rclone_flags[@]}"
           dest="gdrive:DroidVM-macOS-Build/run-${{ github.run_number }}"
-          rclone copy "$RUNNER_TEMP/image/plain" "$dest/plain" --progress
-          rclone copy "$RUNNER_TEMP/image" "$dest" --include "image.tar.zst.enc.*" --transfers 2 --progress
-          rclone copy "$RUNNER_TEMP/image/macos-droidvm-sm8850-ready.tar.zst" "gdrive:DroidVM-macOS-Ready/" --progress
-          rclone copy "$RUNNER_TEMP/image/plain" "gdrive:DroidVM-macOS-Ready/meta" --progress
+          rclone copy "$RUNNER_TEMP/image/plain" "$dest/plain" "${rclone_flags[@]}" || echo "::warning::Backup meta upload failed"
+          rclone copy "$RUNNER_TEMP/image" "$dest" --include "image.tar.zst.enc.*" "${rclone_flags[@]}" || echo "::warning::Backup encrypted parts upload failed"
           rm -f "$HOME/.config/rclone/rclone.conf" "$RUNNER_TEMP/image/macos-droidvm-sm8850-ready.tar.zst"
       # the encrypted parts in one artifact: zip storing them as they are (compression-level 0), one upload instead of one per part
       - uses: actions/upload-artifact@v7
