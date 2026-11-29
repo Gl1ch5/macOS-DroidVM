@@ -57,6 +57,11 @@ jobs:
           setup = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(setup)
           setup.git_pinned(setup.LOCK['git']['NativeRamBlock'])
+          setup.git_pinned({
+              'url': 'https://github.com/UniXNU/NativeVirtioBlock.git',
+              'commit': '98909eb9198a4360d7a43be831887cb8b74d814d',
+              'path': 'sources/UniXNU/drivers/NativeVirtioBlock',
+          })
           sdk_iokit = Path('toolchains/sdks/MacOSX26.1.sdk/System/Library/Frameworks/Kernel.framework/Headers/IOKit')
           storage_inc = Path('out/x12377/storage-abi/include')
           (storage_inc / 'IOKit').mkdir(parents=True, exist_ok=True)
