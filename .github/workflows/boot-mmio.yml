@@ -71,9 +71,21 @@ jobs:
               st_link.symlink_to((sdk_iokit / 'storage').resolve())
           net_inc = Path('out/x12377/inc-net/IOKit')
           net_inc.mkdir(parents=True, exist_ok=True)
-          net_link = net_inc / 'network'
-          if not net_link.exists():
-              net_link.symlink_to((sdk_iokit / 'network').resolve())
+          net_dir = net_inc / 'network'
+          if net_dir.is_symlink():
+              net_dir.unlink()
+          if not net_dir.exists():
+              import shutil, re
+              shutil.copytree((sdk_iokit / 'network').resolve(), net_dir)
+              hdr = net_dir / 'IONetworkController.h'
+              txt = hdr.read_text()
+              txt_new = re.sub(
+                  r'OSMetaClassDeclareReservedUnused\s*\(\s*IONetworkController\s*,\s*5\s*\)\s*;',
+                  'virtual IOReturn networkInterfaceNotification(IONetworkInterface * interface, uint32_t type, void * argument);\n    OSMetaClassDeclareReservedUsed(IONetworkController, 5);',
+                  txt,
+              )
+              assert txt_new != txt, 'slot 5 macro not found in IONetworkController.h'
+              hdr.write_text(txt_new)
           PY
       - name: The inputs' small part
         working-directory: ws
