@@ -79,10 +79,11 @@ jobs:
               shutil.copytree((sdk_iokit / 'network').resolve(), net_dir)
               hdr = net_dir / 'IONetworkController.h'
               txt = hdr.read_text()
+              txt = txt.replace('#define _IONETWORKCONTROLLER_H', '#define _IONETWORKCONTROLLER_H\nstruct IOMbufQueue;', 1)
               repls = [
                   ('2', 'virtual IOReturn outputStart(IONetworkInterface * interface, IOOptionBits options);\n    OSMetaClassDeclareReservedUsed(IONetworkController, 2);'),
                   ('3', 'virtual IOReturn setInputPacketPollingEnable(IONetworkInterface * interface, bool enabled);\n    OSMetaClassDeclareReservedUsed(IONetworkController, 3);'),
-                  ('4', 'struct IOMbufQueue;\n    virtual IOReturn pollInputPackets(IONetworkInterface * interface, uint32_t maxCount, struct IOMbufQueue * pollQueue, void * context);\n    OSMetaClassDeclareReservedUsed(IONetworkController, 4);'),
+                  ('4', 'virtual IOReturn pollInputPackets(IONetworkInterface * interface, uint32_t maxCount, IOMbufQueue * pollQueue, void * context);\n    OSMetaClassDeclareReservedUsed(IONetworkController, 4);'),
                   ('5', 'virtual IOReturn networkInterfaceNotification(IONetworkInterface * interface, uint32_t type, void * argument);\n    OSMetaClassDeclareReservedUsed(IONetworkController, 5);'),
               ]
               for slot, rep in repls:
