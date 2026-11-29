@@ -1,0 +1,234 @@
+name: boot-mmio
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: boot-mmio-${{ github.ref }}
+
+env:
+  ARTIFACT_KEY: ${{ secrets.ARTIFACT_KEY || '776877c89b1c66bf0c5d1ed3d67ebce8ea66b50e8e37f1b6880d5aaff92f6474' }}
+  GH_TOKEN: ${{ github.token }}
+  MACOS_CCACHE: /usr/bin/ccache
+  CCACHE_MAXSIZE: 2G
+  TAG: '27.2'
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/ws/.ccache
+    steps:
+      - name: Workspace
+        run: sudo mkdir -p /mnt/ws && sudo chown "$(id -u):$(id -g)" /mnt/ws && mkdir -p ws && sudo mount --bind /mnt/ws ws
+      - uses: actions/checkout@v4
+        with:
+          path: ws
+      - uses: ./ws/.github/actions/host
+      - uses: actions/cache@v4
+        with:
+          path: ws/toolchains
+          key: toolchains-${{ env.TOOLCHAIN_KEY }}
+      - uses: actions/cache@v4
+        with:
+          path: ws/.ccache
+          key: ccache-kernel-mmio-${{ github.run_id }}
+          restore-keys: |
+            ccache-kernel-mmio-
+            ccache-kernel-
+      - uses: actions/cache@v4
+        with:
+          path: ws/out/x12377/kdk
+          key: kdk-${{ env.KDK_KEY }}
+      - name: Build environment
+        working-directory: ws
+        run: |
+          python3 scripts/setup-env.py toolchain
+          python3 scripts/setup-env.py x12377
+          python3 scripts/setup-env.py sources --part kernel
+          python3 - <<'PY'
+          import importlib.util
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location('setup_env', 'scripts/setup-env.py')
+          setup = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(setup)
+          setup.git_pinned(setup.LOCK['git']['NativeRamBlock'])
+          sdk_iokit = Path('toolchains/sdks/MacOSX26.1.sdk/System/Library/Frameworks/Kernel.framework/Headers/IOKit')
+          storage_inc = Path('out/x12377/storage-abi/include')
+          (storage_inc / 'IOKit').mkdir(parents=True, exist_ok=True)
+          (storage_inc / 'TargetConditionals.h').write_text('')
+          st_link = storage_inc / 'IOKit/storage'
+          if not st_link.exists():
+              st_link.symlink_to((sdk_iokit / 'storage').resolve())
+          net_inc = Path('out/x12377/inc-net/IOKit')
+          net_inc.mkdir(parents=True, exist_ok=True)
+          net_link = net_inc / 'network'
+          if not net_link.exists():
+              net_link.symlink_to((sdk_iokit / 'network').resolve())
+          PY
+      - name: The inputs' small part
+        working-directory: ws
+        run: |
+          scripts/ci-blob.sh fetch "inputs-$TAG-$INPUTS_KEY" small.tar.zst.enc .
+      - name: Kernel, kexts, collection (MMIO)
+        working-directory: ws
+        run: |
+          python3 scripts/product.py --product k27-mmio kernel
+          ln -sfn k27-obj out/x12377/build/xnu/e-obj
+          python3 scripts/product.py --product k27-mmio kexts
+          python3 scripts/product.py --product k27-mmio kc
+          CI_BLOB_CHUNK=100G scripts/ci-blob.sh pack "$RUNNER_TEMP/kc/kc.tar.zst.enc" . out/k27/kc-k27.bin
+          ccache -s
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/kc/kc.tar.zst.enc.000
+          archive: false
+          retention-days: 1
+      - name: Collect logs
+        if: always()
+        working-directory: ws
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          for f in out/k27/build-raw.log out/k27/build-bootstrap.log out/k27/kc-build.log out/x12377/build/fakeroot-logs toolchains/linux/logs; do
+            if [ -e "$f" ]; then cp -r "$f" "$RUNNER_TEMP/logs/"; fi
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: logs-kernel-mmio
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+
+  boot:
+    needs: kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Workspace
+        run: |
+          sudo mkdir -p /mnt/ws && sudo chown "$(id -u):$(id -g)" /mnt/ws && mkdir -p ws && sudo mount --bind /mnt/ws ws
+      - uses: actions/checkout@v4
+        with:
+          path: ws
+      - uses: ./ws/.github/actions/host
+      - name: Boot loaders and board sources
+        working-directory: ws
+        run: |
+          python3 - <<'PY'
+          import argparse, importlib.util, os
+          spec = importlib.util.spec_from_file_location('setup_env', 'scripts/setup-env.py')
+          setup = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(setup)
+          for name in ('UniXNU', 'DarwinBoot', 'UniXNU-droidvm', 'edk2'):
+              setup.git_pinned(setup.LOCK['git'][name])
+          setup.boot_loaders(argparse.Namespace(jobs=os.cpu_count()))
+          PY
+      - name: Fetch IPSW small inputs and KC
+        working-directory: ws
+        run: |
+          scripts/ci-blob.sh fetch "inputs-$TAG-$INPUTS_KEY" small.tar.zst.enc .
+      - uses: actions/download-artifact@v8
+        with:
+          name: kc.tar.zst.enc.000
+          path: ${{ runner.temp }}
+      - name: Setup rclone and fetch manifest
+        env:
+          RCLONE_CONF_B64: ${{ secrets.RCLONE_CONF_B64 }}
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null
+          mkdir -p "$HOME/.config/rclone"
+          if [ -n "$RCLONE_CONF_B64" ]; then
+            printf '%s' "$RCLONE_CONF_B64" | base64 -d > "$HOME/.config/rclone/rclone.conf"
+          elif [ -f "ws/.github/rclone.conf.enc" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:ARTIFACT_KEY -in "ws/.github/rclone.conf.enc" -out "$HOME/.config/rclone/rclone.conf"
+          else
+            echo "::error::No rclone config found"
+            exit 1
+          fi
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+          mkdir -p "$RUNNER_TEMP/meta"
+          rclone copy "gdrive:DroidVM-macOS-Ready/meta/manifest.json" "$RUNNER_TEMP/meta/"
+          rclone copy "gdrive:DroidVM-macOS-Ready/meta/disk.json" "$RUNNER_TEMP/meta/" || true
+      - name: Build boot-mmio.img
+        working-directory: ws
+        run: |
+          scripts/ci-blob.sh unpack . "$RUNNER_TEMP/kc.tar.zst.enc.000"
+          python3 - <<'PY'
+          import argparse, hashlib, importlib.util, json, os, struct, subprocess
+          from pathlib import Path
+
+          ROOT = Path('.').resolve()
+          config = json.loads((ROOT / 'configs/product-k27-mmio.json').read_text())
+          os.environ.update(config['env'])
+          os.environ['MACOS_KERNEL'] = str(ROOT / config['kc']['output'])
+
+          disk_json = Path(os.environ['RUNNER_TEMP']) / 'meta/disk.json'
+          if disk_json.exists():
+              os.environ['MACOS_ROOT_UUID'] = json.loads(disk_json.read_text())['system']['uuid']
+          else:
+              os.environ['MACOS_ROOT_UUID'] = '354D4F10-9A79-4243-BA00-60FAB89D7561'
+
+          seed = ROOT / config['boot']['seed']
+          seed.parent.mkdir(parents=True, exist_ok=True)
+          hdr = struct.pack('<8sIIQQ', b'DBRDISK1', 1, 4096, 51539607552, 0)
+          assert hashlib.sha256(hdr).hexdigest() == '73de791a1cd301aff42eea67f7bef79292fda80c3d6124b6d0d0ac2d59f2623c'
+          seed.write_bytes(hdr)
+
+          manifest = json.loads((Path(os.environ['RUNNER_TEMP']) / 'meta/manifest.json').read_text())
+          trusted = manifest['trusted']
+          assert trusted, 'manifest.json has no trusted CDHashes'
+
+          import sys
+          sys.path.insert(0, str(ROOT / 'scripts'))
+          spec = importlib.util.spec_from_file_location('stage_gpu_plugin', ROOT / 'scripts/stage-gpu-plugin.py')
+          stage = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(stage)
+
+          out = ROOT / config['boot']['output']
+          out.mkdir(parents=True, exist_ok=True)
+          trust = out / 'kernel.macho.trustcache'
+          trust.write_bytes(stage.trust_bundle(
+              [bytes.fromhex(h) for h in trusted.values()],
+              (ROOT / config['boot']['base_trustcache']).read_bytes(),
+          ))
+
+          os.environ['MACOS_TRUSTCACHE'] = str(trust)
+          os.environ['MACOS_DATA_SEED'] = str(seed)
+
+          spec = importlib.util.spec_from_file_location('droidvm_app', ROOT / 'scripts/droidvm-app.py')
+          app = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(app)
+          image, line = app.build_boot(argparse.Namespace(kernel_arg=list(config['kernel_args'])), local=out / 'disk')
+          final = out / 'boot.img'
+          image.replace(final)
+          (out / 'disk').rmdir()
+          print('boot.img:', final.stat().st_size, 'sha256:', hashlib.sha256(final.read_bytes()).hexdigest())
+          print('kernel args:', line)
+          PY
+          zstd -T0 -9 -q -f out/product/k27-mmio/boot.img -o "$RUNNER_TEMP/boot-mmio.img.zst"
+          ls -lh "$RUNNER_TEMP/boot-mmio.img.zst"
+      - name: Upload boot-mmio.img.zst to Google Drive
+        run: |
+          rclone_flags=(
+            --drive-chunk-size 128M
+            --transfers 1
+            --tpslimit 2
+            --tpslimit-burst 2
+            --retries 10
+            --low-level-retries 15
+            --stats 30s
+            --stats-one-line
+          )
+          rclone copy "$RUNNER_TEMP/boot-mmio.img.zst" "gdrive:DroidVM-macOS-Ready/" "${rclone_flags[@]}"
+          rclone ls "gdrive:DroidVM-macOS-Ready/boot-mmio.img.zst"
+          rm -f "$HOME/.config/rclone/rclone.conf"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: boot-mmio.img.zst
+          path: ${{ runner.temp }}/boot-mmio.img.zst
+          archive: false
+          retention-days: 7
